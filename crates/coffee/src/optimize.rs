@@ -166,6 +166,15 @@ impl Optimizer {
         v.iter().map(|&x| x * x).sum::<f64>().sqrt()
     }
 
+    fn reduction_ratio(actual_reduction: f64, pred_reduction: f64) -> Option<f64> {
+        if !actual_reduction.is_finite() || !pred_reduction.is_finite() || pred_reduction <= 0.0 {
+            return None;
+        }
+
+        let rho = actual_reduction / pred_reduction;
+        rho.is_finite().then_some(rho)
+    }
+
     /// Updates the optimal x values based on the current polymer lambdas and polymer quantities.
     /// This is used to calculate the optimal concentrations of the polymers.
     /// It also scales the values based on the temperature and whether scalarity is enabled.
@@ -191,7 +200,11 @@ impl Optimizer {
     /// This function will panic if the non-exponentiated polymer concentrations are not finite.
     /// This is to ensure that the optimization is working correctly.
     fn polymer_lambdas(&self) -> Array1<f64> {
-        (self.polymers.dot(&self.optimal_lambda)).exp()
+        self.polymer_lambdas_at(&self.optimal_lambda)
+    }
+
+    fn polymer_lambdas_at(&self, lambda: &Array1<f64>) -> Array1<f64> {
+        (self.polymers.dot(lambda)).exp()
     }
 
     /// Calculates the Lagrangian of the optimization using the current lambda and also:
@@ -208,8 +221,12 @@ impl Optimizer {
     /// This function will panic if the Lagrangian value is not finite.
     /// This is to ensure that the optimization is working correctly.
     fn lagrangian(&self, polymer_lambdas: &Array1<f64>) -> f64 {
+        self.lagrangian_at(&self.optimal_lambda, polymer_lambdas)
+    }
+
+    fn lagrangian_at(&self, lambda: &Array1<f64>, polymer_lambdas: &Array1<f64>) -> f64 {
         let after_energies = self.polymers_q.dot(polymer_lambdas);
-        let after_initial = self.optimal_lambda.dot(&self.monomers);
+        let after_initial = lambda.dot(&self.monomers);
 
         (after_energies - after_initial).ln()
     }
@@ -316,29 +333,46 @@ impl Optimizer {
                     "The Steihaug optimization did not succeed".to_string(),
                 )));
             }
-            let update_step = self.steihaug_trust_region.get_result();
+            let update_step = self.steihaug_trust_region.get_result_readonly();
 
-            /* Pre-emptively update optimal lambdas and their math calcs to find whether reduction is accurate. */
-            self.optimal_lambda = &self.optimal_lambda + &update_step;
-            self.optimal_lagrangian = self.lagrangian(&self.polymer_lambdas());
+            let proposed_lambda = &self.optimal_lambda + &update_step;
+            let proposed_polymer_lambdas = self.polymer_lambdas_at(&proposed_lambda);
+            let proposed_lagrangian =
+                self.lagrangian_at(&proposed_lambda, &proposed_polymer_lambdas);
 
             /* Find predicted and actual reductions to see how significant the optimizing change is. */
             let pred_reduction =
                 -(gradient.dot(&update_step) + 0.5 * update_step.dot(&hessian.dot(&update_step)));
-            let actual_reduction = function - self.optimal_lagrangian;
+            let actual_reduction = function - proposed_lagrangian;
+
+            let rho = match Self::reduction_ratio(actual_reduction, pred_reduction) {
+                Some(rho) => rho,
+                None => {
+                    self.update_optimal_x();
+                    self.time_us = (Utc::now() - start_time)
+                        .num_microseconds()
+                        .unwrap_or_default() as usize;
+                    self.print(&conclude_message(
+                        it,
+                        false,
+                        self.time_us,
+                        self.verbose,
+                        None,
+                    ));
+                    return Err(Box::new(OptimizerError(format!(
+                        "Trust-region step failed at iteration {it}: actual reduction = \
+                         {actual_reduction:e}, predicted reduction = {pred_reduction:e}"
+                    ))));
+                }
+            };
 
             /* No more optimization is needed as there is no optimizing change. */
             if actual_reduction == 0.0 {
+                self.optimal_lambda = proposed_lambda;
+                self.optimal_lagrangian = proposed_lagrangian;
                 final_it = it;
                 break;
             }
-
-            /* Ratio calculation to determine next iteration's parameters. */
-            let rho = if pred_reduction != 0.0 {
-                actual_reduction / pred_reduction
-            } else {
-                0.0
-            };
 
             /* Change delta based on whether reductions is too small or too high. */
             if rho < self.rho_thresholds[0] {
@@ -351,11 +385,10 @@ impl Optimizer {
                 self.delta = self.max_delta.min(self.scale_factors[1] * self.delta);
             }
 
-            /* Actual reduction is scary less than predicted --> can't trust steihaug update value. */
-            if rho <= self.eta {
-                /* Remove the update from lambda if quadratic isn't reliable. Update relevant values for debugging. */
-                self.optimal_lambda = &self.optimal_lambda - &update_step;
-                self.optimal_lagrangian = self.lagrangian(&self.polymer_lambdas());
+            /* Accept steps whose actual reduction justifies the model. */
+            if rho > self.eta {
+                self.optimal_lambda = proposed_lambda;
+                self.optimal_lagrangian = proposed_lagrangian;
             }
 
             /* Calculate backtrack (error) by updating optimal_x to latest vals. */
@@ -497,5 +530,37 @@ mod tests {
         let polymers_q = array![0.0];
         let result = Optimizer::new(&monomers, &polymers, &polymers_q, &args);
         assert!(result.is_err());
+    }
+
+    /* Regression for issue #2: a strongly-bound dimer with very imbalanced monomer
+     * concentrations used to cause the outer trust-region rule to grow delta and
+     * accept a strictly worsening step, never converging. */
+    #[test]
+    fn test_issue2_strong_dimer_converges() {
+        let monomers = array![2.623620156538e-9, 1.075755232314e-4];
+        let polymers = array![[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        let energies = array![0.0, 0.0, -3.171667e1];
+        let args = OptimizerArgs {
+            use_terminal: false,
+            verbose: false,
+            ..Default::default()
+        };
+        let mut opt = Optimizer::new(&monomers, &polymers, &energies, &args).unwrap();
+        opt.optimize(1.0).unwrap();
+        let r = opt.get_results();
+        assert!(
+            r.concentration_error.is_finite() && r.concentration_error < 1e-10,
+            "did not converge: error = {:e}",
+            r.concentration_error
+        );
+    }
+
+    #[test]
+    fn test_reduction_ratio_rejects_invalid_reductions() {
+        assert_eq!(Optimizer::reduction_ratio(1.0, 2.0), Some(0.5));
+        assert_eq!(Optimizer::reduction_ratio(1.0, 0.0), None);
+        assert_eq!(Optimizer::reduction_ratio(1.0, -1.0), None);
+        assert_eq!(Optimizer::reduction_ratio(1.0, f64::NAN), None);
+        assert_eq!(Optimizer::reduction_ratio(f64::NAN, 1.0), None);
     }
 }

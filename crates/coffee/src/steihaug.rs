@@ -77,17 +77,11 @@ impl Steihaug {
         }
     }
 
-    /// Update the zstep early.
-    ///
-    /// # Arguments
-    ///
-    /// * `delta` - The trust region radius.
-    ///
-    /// # Returns
-    ///
-    /// * `bool` - Whether the update was successful.
+    /// Update the zstep early by walking to the trust-region boundary along
+    /// the current CG direction. Used when a *positive*-curvature CG step
+    /// overshoots the boundary; the larger (positive) root is the correct
+    /// boundary intersection in the descent direction.
     fn early_update_zstep(&mut self, delta: f64) -> bool {
-        /* Find weight solution. */
         let tau = match self.solve_curvature_quadratic(delta) {
             Some(t) => t,
             None => {
@@ -97,6 +91,37 @@ impl Steihaug {
         };
 
         self.curr_zstep += &(tau * &self.curr_dstep);
+        true
+    }
+
+    /// Negative-curvature boundary step; choose the lower predicted value
+    /// from the two boundary points.
+    fn boundary_step_min_model(
+        &mut self,
+        gradient: &Array1<f64>,
+        hessian: &Array2<f64>,
+        delta: f64,
+    ) -> bool {
+        let a = self.curr_dstep.dot(&self.curr_dstep);
+        let b = 2.0 * self.curr_zstep.dot(&self.curr_dstep);
+        let c = self.curr_zstep.dot(&self.curr_zstep) - delta * delta;
+        let disc = b * b - 4.0 * a * c;
+        if !disc.is_finite() || disc < 0.0 || a <= 0.0 {
+            println!("Failed to find boundary intersection.");
+            return false;
+        }
+        let sqrt_d = disc.sqrt();
+        let tau_plus = (-b + sqrt_d) / (2.0 * a);
+        let tau_minus = (-b - sqrt_d) / (2.0 * a);
+
+        let z_plus = &self.curr_zstep + tau_plus * &self.curr_dstep;
+        let z_minus = &self.curr_zstep + tau_minus * &self.curr_dstep;
+        let m = |z: &Array1<f64>| gradient.dot(z) + 0.5 * z.dot(&hessian.dot(z));
+        if m(&z_plus) <= m(&z_minus) {
+            self.curr_zstep = z_plus;
+        } else {
+            self.curr_zstep = z_minus;
+        }
         true
     }
 
@@ -146,19 +171,28 @@ impl Steihaug {
         }
 
         for _i in 0..self.vector_size {
-            /* Calculate the curvature. Matrix operation is d^T @ hessian @ d, returns a scalar. */
-            let curvature = self.curr_dstep.t().dot(&hessian.dot(&self.curr_dstep));
+            let hd = hessian.dot(&self.curr_dstep);
+            let curvature = self.curr_dstep.dot(&hd);
 
-            /* Find new zstep, wait if it's needed for next iteration. */
-            let alpha = (self.curr_rstep.dot(&self.curr_rstep)) / curvature;
+            /* Negative-curvature branch (Steihaug 1983; Nocedal & Wright Alg 7.2):
+             * the model is concave along d. Walk to the trust-region boundary in the
+             * direction that minimizes the model — not unconditionally in +d. */
+            if curvature <= 0.0 {
+                return self.boundary_step_min_model(gradient, hessian, delta);
+            }
+
+            let alpha = self.curr_rstep.dot(&self.curr_rstep) / curvature;
             let new_zstep = &self.curr_zstep + alpha * &self.curr_dstep;
 
             if self.norm(new_zstep.view()) >= delta {
+                /* Positive-curvature CG step overshot the trust-region boundary;
+                 * take the larger (positive) root to back up to the boundary in
+                 * the descent direction. */
                 return self.early_update_zstep(delta);
             }
 
             /* Find new rstep, wait if it's needed for next iteration. */
-            let new_rstep = &self.curr_rstep + alpha * &hessian.dot(&self.curr_dstep);
+            let new_rstep = &self.curr_rstep + alpha * &hd;
             if self.norm(new_rstep.view()) < eps {
                 self.curr_zstep = new_zstep;
                 return true;
