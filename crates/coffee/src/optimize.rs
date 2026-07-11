@@ -588,9 +588,16 @@ mod tests {
     #[test]
     fn test_reduction_ratio_rejects_invalid_reductions() {
         assert_eq!(Optimizer::reduction_ratio(1.0, 2.0), Some(0.5));
+        assert_eq!(Optimizer::reduction_ratio(-1.0, 2.0), Some(-0.5));
         assert_eq!(Optimizer::reduction_ratio(1.0, 0.0), None);
         assert_eq!(Optimizer::reduction_ratio(1.0, -1.0), None);
         assert_eq!(Optimizer::reduction_ratio(1.0, f64::NAN), None);
         assert_eq!(Optimizer::reduction_ratio(f64::NAN, 1.0), None);
+        assert_eq!(Optimizer::reduction_ratio(1.0, f64::INFINITY), None);
+        assert_eq!(Optimizer::reduction_ratio(f64::INFINITY, 1.0), None);
+        assert_eq!(
+            Optimizer::reduction_ratio(f64::MAX, f64::MIN_POSITIVE),
+            None
+        );
     }
 }

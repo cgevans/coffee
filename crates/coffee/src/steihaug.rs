@@ -255,3 +255,59 @@ impl Steihaug {
         self.curr_zstep.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_relative_eq;
+    use ndarray::array;
+
+    fn model_value(gradient: &Array1<f64>, hessian: &Array2<f64>, step: &Array1<f64>) -> f64 {
+        gradient.dot(step) + 0.5 * step.dot(&hessian.dot(step))
+    }
+
+    #[test]
+    fn test_positive_curvature_step_stops_at_boundary() {
+        let gradient = array![1.0];
+        let hessian = array![[1.0]];
+        let mut steihaug = Steihaug::new(10, 1);
+
+        assert!(steihaug.iterate(&gradient, &hessian, 1e-12, 0.5));
+
+        let step = steihaug.get_result();
+        assert_relative_eq!(step[0], -0.5, epsilon = 1e-12);
+        assert!(model_value(&gradient, &hessian, &step) < 0.0);
+    }
+
+    #[test]
+    fn test_initial_negative_curvature_step_stops_at_boundary() {
+        let gradient = array![1.0];
+        let hessian = array![[-1.0]];
+        let mut steihaug = Steihaug::new(10, 1);
+
+        assert!(steihaug.iterate(&gradient, &hessian, 1e-12, 2.0));
+
+        let step = steihaug.get_result();
+        assert_relative_eq!(step[0], -2.0, epsilon = 1e-12);
+        assert!(model_value(&gradient, &hessian, &step) < 0.0);
+    }
+
+    #[test]
+    fn test_later_negative_curvature_chooses_lower_boundary_value() {
+        let gradient = array![-1.0, 1.0];
+        let hessian = array![[-5.0, -5.0], [-5.0, -4.0]];
+        let mut steihaug = Steihaug::new(10, 2);
+
+        assert!(steihaug.iterate(&gradient, &hessian, 1e-12, 3.0));
+
+        let step = steihaug.get_result();
+        let other_boundary_step = array![5.0f64.sqrt(), -2.0];
+        assert_relative_eq!(step[0], -5.0f64.sqrt(), epsilon = 1e-12);
+        assert_relative_eq!(step[1], -2.0, epsilon = 1e-12);
+        assert_relative_eq!(steihaug.norm(step.view()), 3.0, epsilon = 1e-12);
+        assert!(
+            model_value(&gradient, &hessian, &step)
+                < model_value(&gradient, &hessian, &other_boundary_step)
+        );
+    }
+}
