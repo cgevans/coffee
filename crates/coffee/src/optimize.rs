@@ -166,6 +166,17 @@ impl Optimizer {
         v.iter().map(|&x| x * x).sum::<f64>().sqrt()
     }
 
+    /// Calculates the ratio of actual reduction to predicted reduction.
+    ///
+    /// # Arguments
+    ///
+    /// * `actual_reduction` - The reduction in the objective function.
+    /// * `pred_reduction` - The reduction predicted by the quadratic model.
+    ///
+    /// # Returns
+    ///
+    /// The reduction ratio when both reductions and the ratio are finite and
+    /// the predicted reduction is positive. Otherwise, returns `None`.
     fn reduction_ratio(actual_reduction: f64, pred_reduction: f64) -> Option<f64> {
         if !actual_reduction.is_finite() || !pred_reduction.is_finite() || pred_reduction <= 0.0 {
             return None;
@@ -203,6 +214,15 @@ impl Optimizer {
         self.polymer_lambdas_at(&self.optimal_lambda)
     }
 
+    /// Returns the polymer lambdas for the given monomer lambda values.
+    ///
+    /// # Arguments
+    ///
+    /// * `lambda` - The monomer lambda values.
+    ///
+    /// # Returns
+    ///
+    /// A 1-dimensional array of polymer lambdas in exponential form.
     fn polymer_lambdas_at(&self, lambda: &Array1<f64>) -> Array1<f64> {
         (self.polymers.dot(lambda)).exp()
     }
@@ -224,6 +244,16 @@ impl Optimizer {
         self.lagrangian_at(&self.optimal_lambda, polymer_lambdas)
     }
 
+    /// Calculates the Lagrangian for the given monomer and polymer lambda values.
+    ///
+    /// # Arguments
+    ///
+    /// * `lambda` - The monomer lambda values.
+    /// * `polymer_lambdas` - The polymer lambda values in exponential form.
+    ///
+    /// # Returns
+    ///
+    /// The Lagrangian scalar value.
     fn lagrangian_at(&self, lambda: &Array1<f64>, polymer_lambdas: &Array1<f64>) -> f64 {
         let after_energies = self.polymers_q.dot(polymer_lambdas);
         let after_initial = lambda.dot(&self.monomers);

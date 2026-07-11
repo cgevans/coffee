@@ -77,10 +77,16 @@ impl Steihaug {
         }
     }
 
-    /// Update the zstep early by walking to the trust-region boundary along
-    /// the current CG direction. Used when a *positive*-curvature CG step
-    /// overshoots the boundary; the larger (positive) root is the correct
-    /// boundary intersection in the descent direction.
+    /// Update the zstep by walking to the trust-region boundary along the
+    /// current positive-curvature conjugate-gradient direction.
+    ///
+    /// # Arguments
+    ///
+    /// * `delta` - The trust region radius.
+    ///
+    /// # Returns
+    ///
+    /// * `bool` - Whether the update was successful.
     fn early_update_zstep(&mut self, delta: f64) -> bool {
         let tau = match self.solve_curvature_quadratic(delta) {
             Some(t) => t,
@@ -94,8 +100,18 @@ impl Steihaug {
         true
     }
 
-    /// Negative-curvature boundary step; choose the lower predicted value
-    /// from the two boundary points.
+    /// Update the zstep for a negative-curvature direction by choosing the
+    /// boundary point with the lower predicted model value.
+    ///
+    /// # Arguments
+    ///
+    /// * `gradient` - The gradient vector.
+    /// * `hessian` - The Hessian matrix.
+    /// * `delta` - The trust region radius.
+    ///
+    /// # Returns
+    ///
+    /// * `bool` - Whether the update was successful.
     fn boundary_step_min_model(
         &mut self,
         gradient: &Array1<f64>,
@@ -131,6 +147,7 @@ impl Steihaug {
     ///
     /// * `gradient` - The gradient vector.
     /// * `hessian` - The Hessian matrix.
+    /// * `eps` - The convergence tolerance for the residual norm.
     /// * `delta` - The trust region radius.
     ///
     /// # Returns
